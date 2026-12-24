@@ -57,14 +57,26 @@ A script can't check these. Try them before a release, and report what you find.
 | Date | Version | Device | Player | What worked |
 | --- | --- | --- | --- | --- |
 | Dec 24, 2026 | 1.0.0 | iPhone, iOS 26.5.2, Safari | Computer version (`mp3-me.html`) | Picked a real iCloud folder, refreshed it to find a new song, moved on to the next song, kept playing with the screen locked |
+| Dec 24, 2026 | 1.0.0 | iPhone, iOS 26.5.2, home screen app | Phone version | Installed, loaded the samples, played in airplane mode, moved on to the next song from the lock screen |
+
+<img src="img/iphone-locked.webp" width="240" alt="iPhone lock screen player in airplane mode: 02 Garage Door Blues, then 03 Low Tide">
+
+Real iPhone in airplane mode: one song, then the next, without unlocking.
 
 **Still open**
 
-- [ ] iPhone, phone version: install to the home screen, add songs, play in airplane mode
-- [ ] iPhone, phone version: the next song starts while the screen is already locked
-- [ ] Android, phone version: the same two checks
+- [ ] iPhone, phone version: add your own MP3s, and reopen the app after closing it in airplane mode
+- [ ] Android, phone version: install, play in airplane mode, next song while locked
 - [ ] Chrome or Edge: pick a real music folder, then refresh it
 - [ ] Safari and Firefox on a computer
+
+### Adding screenshots
+
+This repo is public, and forks keep whatever was pushed. Before you commit an image:
+
+- Crop to the player only: no clock, carrier, Wi-Fi name, notifications or wallpaper.
+- Use the sample songs, not your own library.
+- Strip the metadata, keep it 800px wide or less, and aim for under 30 KB. No videos.
 
 ### Releasing
 
