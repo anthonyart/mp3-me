@@ -16,7 +16,7 @@ No account, no uploads, no build step. Plain HTML5.
 2. Open it in Chrome or Edge.
 3. Press **Refresh queue** and pick your music folder. Subfolders are included.
 
-Added music? Press **Refresh queue** again. Safari and Firefox make you pick the folder each time.
+Added music? Press **Refresh queue** again. Safari and Firefox make you pick the folder each time. It also works in Safari on iPhone.
 
 ## Phone (iPhone and Android)
 
@@ -50,11 +50,19 @@ python tests/test.py
 
 ### Needs a human
 
-A script can't check these, and **none have been confirmed yet**. Try them before a release, and report what you find.
+A script can't check these. Try them before a release, and report what you find.
 
-- [ ] iPhone: install to the home screen, add songs, play in airplane mode
-- [ ] iPhone: the next song starts with the screen locked
-- [ ] Android: the same two checks
+**Confirmed**
+
+| Date | Version | Device | Player | What worked |
+| --- | --- | --- | --- | --- |
+| Dec 24, 2026 | 1.0.0 | iPhone, iOS 26.5.2, Safari | Computer version (`mp3-me.html`) | Picked a real iCloud folder, refreshed it to find a new song, moved on to the next song, kept playing with the screen locked |
+
+**Still open**
+
+- [ ] iPhone, phone version: install to the home screen, add songs, play in airplane mode
+- [ ] iPhone, phone version: the next song starts while the screen is already locked
+- [ ] Android, phone version: the same two checks
 - [ ] Chrome or Edge: pick a real music folder, then refresh it
 - [ ] Safari and Firefox on a computer
 
