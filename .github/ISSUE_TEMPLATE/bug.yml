@@ -1,0 +1,30 @@
+name: Something is broken
+description: Tell us what went wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, and what you expected instead. Please don't attach copyrighted music.
+    validations:
+      required: true
+  - type: dropdown
+    id: which
+    attributes:
+      label: Which player?
+      options: [Phone, Computer]
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser
+      placeholder: iPhone 15, Safari, opened from the home screen
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown at the bottom of the player

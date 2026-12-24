@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>mp3-me</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="mp3-me">
+<style>
+  :root { color-scheme: light dark; --bg:#f4f2ec; --ink:#1d1c1a; --dim:#6d6961; --line:#d9d5ca; --hot:#b8401c; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#171614; --ink:#efece4; --dim:#9c968a; --line:#33302b; --hot:#ff8a5c; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.4 system-ui, sans-serif; }
+  header { position:sticky; top:0; z-index:1; background:var(--bg); border-bottom:1px solid var(--line); padding:calc(16px + env(safe-area-inset-top)) 16px 12px; }
+  header > *, main { max-width:720px; margin-inline:auto; }
+  #now { font-size:21px; font-weight:650; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  audio { display:block; width:100%; margin-block:12px; }
+  .bar { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; }
+  button { font:inherit; color:inherit; background:none; border:1px solid var(--line); border-radius:8px; padding:8px; min-height:48px; cursor:pointer; touch-action:manipulation; }
+  #add { background:var(--ink); color:var(--bg); border-color:var(--ink); font-weight:600; }
+  button:focus-visible, input:focus-visible { outline:2px solid var(--hot); outline-offset:2px; }
+  #status { color:var(--dim); font-size:14px; margin-top:8px; min-height:20px; }
+  main { padding:0 16px calc(40px + env(safe-area-inset-bottom)); }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; align-items:center; border-bottom:1px solid var(--line); }
+  li label { display:grid; place-items:center; width:48px; height:56px; flex:none; margin-left:-8px; }
+  li input { width:24px; height:24px; accent-color:var(--hot); }
+  li button { flex:1; min-width:0; border:0; border-radius:0; text-align:left; min-height:56px; overflow-wrap:anywhere; }
+  li.off button { opacity:.45; text-decoration:line-through; }
+  li.on button { color:var(--hot); font-weight:650; }
+  #empty { color:var(--dim); padding:16px 0; }
+  #samples { width:100%; }
+  footer { color:var(--dim); font-size:14px; text-align:center; padding-top:24px; }
+  footer a { color:inherit; display:inline-block; padding:12px 4px; }
+  #remove { margin-top:24px; width:100%; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <div id="now">Nothing playing</div>
+  <audio id="audio" controls preload="auto"></audio>
+  <div class="bar">
+    <button id="add">Add songs</button>
+    <button id="prev">Back</button>
+    <button id="next">Next</button>
+  </div>
+  <div id="status" role="status"></div>
+</header>
+<main>
+  <p id="empty" hidden>Tap Add songs and select your MP3s. They are copied onto this phone, so they play with no signal.</p>
+  <button id="samples" hidden>Try 3 sample songs</button>
+  <ul id="list"></ul>
+  <button id="remove" hidden></button>
+  <footer>mp3-me <span id="version"></span> · <a id="issue" target="_blank" rel="noopener">Found an issue? Submit it</a></footer>
+</main>
+<input id="picker" type="file" accept=".mp3,audio/mpeg" multiple hidden>
+
+<script>
+const VERSION = '1.0.0';   // keep in step with CACHE in sw.js
+const SAMPLES = ['01 Morning Coffee.mp3', '02 Garage Door Blues.mp3', '03 Low Tide.mp3'];
+const $ = id => document.getElementById(id);
+const audio = $('audio');
+let queue = [];        // { id, name, off }
+let current = null;    // id of the loaded song
+let ready = null;      // next song, preloaded so it can start with the screen locked
+let url = null, ticket = 0, failures = 0, armed = false;
+
+// Storage: "songs" holds names and checkmarks, "files" holds the audio
+let dbp;
+const db = () => dbp ||= new Promise((ok, no) => {
+  const r = indexedDB.open('mp3-me-phone', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('songs', { keyPath: 'id' });
+    r.result.createObjectStore('files');
+  };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+async function tx(mode, fn) {
+  const t = (await db()).transaction(['songs', 'files'], mode);
+  return new Promise((ok, no) => {
+    const req = fn(t.objectStore('songs'), t.objectStore('files'));
+    t.oncomplete = () => ok(req && req.result);
+    t.onerror = t.onabort = () => no(t.error || new Error('Storage failed'));
+  });
+}
+const getFile = id => tx('readonly', (s, f) => f.get(id));
+
+async function refresh() {
+  queue = (await tx('readonly', s => s.getAll()))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  draw();
+  if (current) prepare();
+  else {
+    const first = queue.find(s => !s.off);
+    if (first) load(first, false);
+  }
+}
+
+$('picker').onchange = e => {
+  const picked = [...e.target.files];
+  e.target.value = '';
+  if (picked.length) addFiles(picked.filter(f => /\.mp3$/i.test(f.name)));
+};
+
+$('samples').onclick = async () => {
+  $('samples').disabled = true;
+  $('status').textContent = 'Loading samples…';
+  try {
+    await addFiles(await Promise.all(SAMPLES.map(async name => {
+      const res = await fetch('samples/' + encodeURIComponent(name));
+      if (!res.ok) throw new Error(res.status);
+      return new File([await res.blob()], name);
+    })));
+  } catch { $('status').textContent = 'Could not load the samples. Check your connection.'; }
+  $('samples').disabled = false;
+};
+
+async function addFiles(files) {
+  const have = new Set(queue.map(s => s.id));
+  let added = 0, problem = '';
+  $('add').disabled = true;
+  for (const [i, f] of files.entries()) {
+    const id = f.name + '|' + f.size;
+    if (have.has(id)) continue;
+    $('status').textContent = `Copying ${i + 1} of ${files.length}…`;
+    try {
+      const blob = new Blob([await f.arrayBuffer()], { type: 'audio/mpeg' });
+      await tx('readwrite', (s, store) => {
+        store.put(blob, id);
+        s.put({ id, name: f.name.replace(/\.mp3$/i, ''), off: false });
+      });
+      have.add(id);
+      added++;
+    } catch (err) {
+      if (err && err.name === 'QuotaExceededError') { problem = ' Phone storage is full.'; break; }
+      problem = ' Some files could not be copied.';
+    }
+  }
+  $('add').disabled = false;
+  try { navigator.storage.persist(); } catch {}
+  await refresh();
+  $('status').textContent = (files.length ? `Added ${added}.` : 'No MP3s in that selection.') + problem + ' ' + $('status').textContent;
+}
+
+function draw() {
+  $('empty').hidden = $('samples').hidden = queue.length > 0;
+  $('list').replaceChildren(...queue.map(s => {
+    const li = document.createElement('li');
+    li.classList.toggle('off', s.off);
+    li.classList.toggle('on', s.id === current);
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = !s.off;
+    box.setAttribute('aria-label', 'Play ' + s.name);
+    box.onchange = () => {
+      s.off = !box.checked;
+      li.classList.toggle('off', s.off);
+      tx('readwrite', st => st.put({ ...s })).catch(() => {});
+      count();
+      if (s.off && s.id === current) step(1, !audio.paused);
+      else if (!current && !s.off) load(s, false);
+      else prepare();
+    };
+    label.append(box);
+    const btn = document.createElement('button');
+    btn.textContent = s.name;
+    btn.onclick = () => { failures = 0; load(s, true); };
+    li.append(label, btn);
+    return li;
+  }));
+  count();
+}
+
+function count() {
+  const off = queue.filter(s => s.off).length;
+  $('status').textContent = queue.length ? `${queue.length - off} of ${queue.length} queued` : '';
+  armed = false;
+  $('remove').hidden = !off;
+  $('remove').textContent = `Delete ${off} unchecked from phone`;
+}
+
+function neighbour(dir) {
+  const n = queue.length, at = queue.findIndex(s => s.id === current);
+  const from = at < 0 ? (dir > 0 ? -1 : n) : at;
+  for (let i = 1; i <= n; i++) {
+    const s = queue[(((from + dir * i) % n) + n) % n];
+    if (!s.off) return s;
+  }
+  return null;
+}
+
+function dropReady() {
+  if (ready) URL.revokeObjectURL(ready.url);
+  ready = null;
+}
+async function prepare() {
+  const s = neighbour(1), mine = ticket;
+  if (ready && s && ready.id === s.id) return;
+  dropReady();
+  if (!s || s.id === current) return;
+  const blob = await getFile(s.id).catch(() => null);
+  if (!blob || mine !== ticket || neighbour(1) !== s || ready) return;
+  ready = { id: s.id, url: URL.createObjectURL(blob) };
+}
+
+async function load(s, play) {
+  const mine = ++ticket;
+  const again = s.id === current && url;
+  current = s.id;
+  $('now').textContent = s.name;
+  [...$('list').children].forEach((li, i) => li.classList.toggle('on', queue[i].id === current));
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: s.name, artist: 'mp3-me' });
+  try {
+    if (again) audio.currentTime = 0;
+    else {
+      let fresh;
+      if (ready && ready.id === s.id) { fresh = ready.url; ready = null; }
+      else {
+        const blob = await getFile(s.id);
+        if (mine !== ticket) return;
+        if (!blob) throw new Error('Missing file');
+        fresh = URL.createObjectURL(blob);
+      }
+      const old = url;
+      audio.src = url = fresh;
+      if (old) URL.revokeObjectURL(old);
+    }
+    if (play) { await audio.play(); failures = 0; }
+    if (mine === ticket) prepare();
+  } catch (e) {
+    if (mine !== ticket || e.name === 'AbortError' || e.name === 'NotAllowedError') return;
+    if (++failures < queue.filter(x => !x.off).length) step(1, play);
+    else { stop(); $('status').textContent = 'Could not play these files.'; }
+  }
+}
+
+function step(dir, play) {
+  const s = neighbour(dir);
+  s ? load(s, play) : stop();
+}
+
+function stop() {
+  ticket++;
+  dropReady();
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  if (url) URL.revokeObjectURL(url);
+  url = current = null;
+  $('now').textContent = 'Nothing playing';
+  document.querySelectorAll('li.on').forEach(li => li.classList.remove('on'));
+}
+
+$('remove').onclick = async () => {
+  if (!armed) { armed = true; $('remove').textContent = 'Tap again to delete'; return; }
+  const gone = queue.filter(s => s.off);
+  if (gone.some(s => s.id === current)) stop();
+  try {
+    await tx('readwrite', (s, f) => { gone.forEach(x => { s.delete(x.id); f.delete(x.id); }); });
+  } catch {}
+  refresh();
+};
+
+audio.onended = () => step(1, true);
+$('version').textContent = VERSION;
+$('issue').href = 'https://github.com/anthonyart/mp3-me/issues/new?template=bug.yml&version=' + VERSION;
+$('add').onclick = () => $('picker').click();
+$('next').onclick = () => { failures = 0; step(1, true); };
+$('prev').onclick = () => { failures = 0; step(-1, true); };
+if ('mediaSession' in navigator) {
+  const on = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch {} };
+  on('play', () => audio.play());
+  on('pause', () => audio.pause());
+  on('nexttrack', () => step(1, true));
+  on('previoustrack', () => step(-1, true));
+}
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+refresh().catch(() => {
+  $('empty').hidden = false;
+  $('empty').textContent = 'This browser is blocking storage. Turn off private browsing and reopen.';
+});
+</script>
+</body>
+</html>

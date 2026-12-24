@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mp3-me</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f2ec; --ink:#1d1c1a; --dim:#6d6961; --line:#d9d5ca; --hot:#b8401c; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#171614; --ink:#efece4; --dim:#9c968a; --line:#33302b; --hot:#ff8a5c; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.4 system-ui, sans-serif; }
+  header { position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--line); padding:16px; }
+  header > *, main { max-width:720px; margin-inline:auto; }
+  #now { font-size:20px; font-weight:650; overflow-wrap:anywhere; }
+  audio { display:block; width:100%; margin-block:12px; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  button { font:inherit; color:inherit; background:none; border:1px solid var(--line); border-radius:6px; padding:8px 14px; min-height:44px; cursor:pointer; }
+  #refresh { background:var(--ink); color:var(--bg); border-color:var(--ink); font-weight:600; }
+  button:focus-visible, input:focus-visible { outline:2px solid var(--hot); outline-offset:2px; }
+  #status { color:var(--dim); font-size:14px; margin-left:auto; }
+  main { padding:8px 16px 48px; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; align-items:center; border-bottom:1px solid var(--line); }
+  li label { display:grid; place-items:center; width:44px; height:48px; flex:none; cursor:pointer; }
+  li input { width:20px; height:20px; accent-color:var(--hot); }
+  li button { flex:1; min-width:0; border:0; border-radius:0; text-align:left; padding:8px 4px; overflow-wrap:anywhere; }
+  li small { display:block; color:var(--dim); }
+  li.off button { opacity:.45; text-decoration:line-through; }
+  li.on button { color:var(--hot); font-weight:650; }
+  #empty { color:var(--dim); padding:24px 0; }
+  footer { color:var(--dim); font-size:14px; padding-top:24px; }
+  footer a { color:inherit; }
+</style>
+</head>
+<body>
+<header>
+  <div id="now">Nothing playing</div>
+  <audio id="audio" controls></audio>
+  <div class="bar">
+    <button id="refresh">Refresh queue</button>
+    <button id="next">Next</button>
+    <button id="change" hidden>Change folder</button>
+    <span id="status" role="status"></span>
+  </div>
+</header>
+<main>
+  <p id="empty">Press Refresh queue and pick your music folder. Every MP3 inside it, subfolders included, joins the queue.</p>
+  <ul id="list"></ul>
+  <footer>mp3-me 1.0.0 · <a href="https://github.com/anthonyart/mp3-me/issues/new?template=bug.yml&amp;version=1.0.0" target="_blank" rel="noopener">Found an issue? Submit it</a></footer>
+</main>
+<input id="picker" type="file" webkitdirectory multiple hidden>
+
+<script>
+const $ = id => document.getElementById(id);
+const audio = $('audio');
+let queue = [];          // { path, name, folder, get() -> File }
+let current = null;      // path of the song playing
+let lastIndex = -1;
+let folder = null;       // saved folder handle (Chrome, Edge)
+let url = null, ticket = 0, failures = 0;
+
+// Unchecked songs, remembered between visits when the browser allows it
+let off = new Set();
+try { off = new Set(JSON.parse(localStorage.getItem('mp3-me-off') || '[]')); } catch {}
+const saveOff = () => { try { localStorage.setItem('mp3-me-off', JSON.stringify([...off])); } catch {} };
+
+// Tiny store that remembers the folder handle
+function store(mode, fn) {
+  return new Promise(done => {
+    try {
+      const open = indexedDB.open('mp3-me', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('kv');
+      open.onerror = () => done(null);
+      open.onsuccess = () => {
+        try {
+          const req = fn(open.result.transaction('kv', mode).objectStore('kv'));
+          req.onsuccess = () => done(req.result);
+          req.onerror = () => done(null);
+        } catch { done(null); }
+      };
+    } catch { done(null); }
+  });
+}
+
+const isMp3 = name => /\.mp3$/i.test(name) && !name.startsWith('._');
+function song(path, get) {
+  const parts = path.split('/');
+  return { path, get, name: parts.pop().replace(/\.mp3$/i, ''), folder: parts.join(' / ') };
+}
+
+async function scan(dir, prefix = '', out = []) {
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind === 'directory') {
+      try { await scan(h, prefix + name + '/', out); } catch {}
+    } else if (isMp3(name)) out.push(song(prefix + name, () => h.getFile()));
+  }
+  return out;
+}
+
+async function refresh(pickNew) {
+  if (!window.showDirectoryPicker) return $('picker').click();
+  try {
+    if (folder && !pickNew) {
+      if (await folder.requestPermission({ mode: 'read' }) !== 'granted') return;
+    } else {
+      folder = await showDirectoryPicker({ mode: 'read' });
+      store('readwrite', s => s.put(folder, 'folder'));
+    }
+    $('status').textContent = 'Reading…';
+    load(await scan(folder));
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    if (e.name === 'NotFoundError') {
+      folder = null;
+      $('status').textContent = 'Folder moved. Press Refresh to pick it again.';
+      return;
+    }
+    $('picker').click();
+  }
+}
+
+$('picker').onchange = e => {
+  const files = [...e.target.files].filter(f => isMp3(f.name));
+  load(files.map(f => song(f.webkitRelativePath.split('/').slice(1).join('/') || f.name, () => f)));
+  e.target.value = '';
+};
+
+function load(songs) {
+  queue = songs.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+  failures = 0;
+  $('change').hidden = !folder;
+  $('empty').hidden = queue.length > 0;
+  if (!queue.length) $('empty').textContent = 'No MP3s in that folder. Add some, then press Refresh queue.';
+  draw();
+  if (audio.paused && !audio.currentTime) next();
+}
+
+function draw() {
+  $('list').replaceChildren(...queue.map(s => {
+    const li = document.createElement('li');
+    li.className = (off.has(s.path) ? 'off ' : '') + (s.path === current ? 'on' : '');
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = !off.has(s.path);
+    box.setAttribute('aria-label', 'Play ' + s.name);
+    box.onchange = () => {
+      box.checked ? off.delete(s.path) : off.add(s.path);
+      saveOff();
+      li.classList.toggle('off', !box.checked);
+      count();
+      if (!box.checked && s.path === current) next();
+    };
+    label.append(box);
+    const btn = document.createElement('button');
+    btn.textContent = s.name;
+    if (s.folder) {
+      const small = document.createElement('small');
+      small.textContent = s.folder;
+      btn.append(small);
+    }
+    btn.onclick = () => { failures = 0; play(s); };
+    li.append(label, btn);
+    return li;
+  }));
+  count();
+}
+
+function count() {
+  const on = queue.filter(s => !off.has(s.path)).length;
+  $('status').textContent = queue.length ? `${on} of ${queue.length} queued` : '';
+}
+
+function stop() {
+  ticket++;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  current = null;
+  $('now').textContent = 'Nothing playing';
+  mark();
+}
+
+function mark() {
+  [...$('list').children].forEach((li, i) => li.classList.toggle('on', queue[i].path === current));
+}
+
+async function play(s) {
+  const mine = ++ticket;
+  current = s.path;
+  lastIndex = queue.indexOf(s);
+  $('now').textContent = s.name;
+  mark();
+  try {
+    const file = await s.get();
+    if (mine !== ticket) return;
+    if (url) URL.revokeObjectURL(url);
+    audio.src = url = URL.createObjectURL(file);
+    await audio.play();
+    failures = 0;
+  } catch (e) {
+    if (mine !== ticket || e.name === 'AbortError' || e.name === 'NotAllowedError') return;
+    // Missing or damaged file: skip it, but give up if every song fails
+    if (++failures < queue.filter(x => !off.has(x.path)).length) next();
+    else { stop(); $('status').textContent = 'Could not play these files. Try Refresh queue.'; }
+  }
+}
+
+function next() {
+  const here = queue.findIndex(s => s.path === current);
+  const from = here >= 0 ? here : Math.min(lastIndex, queue.length) - (current ? 1 : 0);
+  for (let i = 1; i <= queue.length; i++) {
+    const s = queue[(Math.max(from, -1) + i) % queue.length];
+    if (!off.has(s.path)) return play(s);
+  }
+  stop();
+}
+
+audio.onended = next;
+$('next').onclick = () => { failures = 0; next(); };
+$('refresh').onclick = () => refresh(false);
+$('change').onclick = () => refresh(true);
+store('readonly', s => s.get('folder')).then(h => {
+  if (!h || folder) return;
+  folder = h;
+  $('change').hidden = false;
+  $('empty').textContent = `Press Refresh queue to load “${h.name}”.`;
+});
+</script>
+</body>
+</html>
